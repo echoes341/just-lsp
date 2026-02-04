@@ -55,6 +55,7 @@ impl Server {
           ),
         },
       )),
+      workspace_symbol_provider: Some(lsp::OneOf::Left(true)),
       ..Default::default()
     }
   }
@@ -201,6 +202,13 @@ impl LanguageServer for Server {
   #[allow(clippy::unused_async)]
   async fn shutdown(&self) -> Result<(), jsonrpc::Error> {
     self.0.shutdown().await
+  }
+
+  async fn symbol(
+    &self,
+    params: lsp::WorkspaceSymbolParams,
+  ) -> Result<Option<Vec<lsp::SymbolInformation>>, jsonrpc::Error> {
+    self.0.symbol(params).await
   }
 }
 
@@ -709,12 +717,24 @@ impl Inner {
     }))
   }
 
-  #[allow(clippy::unused_async)]
   async fn initialize(
     &self,
-    _params: lsp::InitializeParams,
+    params: lsp::InitializeParams,
   ) -> Result<lsp::InitializeResult, jsonrpc::Error> {
     log::info!("Starting just language server...");
+
+    // Extract workspace folders
+    if let Some(folders) = params.workspace_folders {
+      let paths: Vec<PathBuf> = folders
+        .iter()
+        .filter_map(|f| f.uri.to_file_path().ok())
+        .collect();
+      self.workspace.write().await.set_root_folders(paths);
+    } else if let Some(root_uri) = params.root_uri {
+      if let Ok(path) = root_uri.to_file_path() {
+        self.workspace.write().await.set_root_folders(vec![path]);
+      }
+    }
 
     Ok(lsp::InitializeResult {
       capabilities: Server::capabilities(),
@@ -1076,6 +1096,31 @@ impl Inner {
   #[allow(clippy::unused_async)]
   async fn shutdown(&self) -> Result<(), jsonrpc::Error> {
     Ok(())
+  }
+
+  async fn symbol(
+    &self,
+    params: lsp::WorkspaceSymbolParams,
+  ) -> Result<Option<Vec<lsp::SymbolInformation>>, jsonrpc::Error> {
+    let mut workspace = self.workspace.write().await;
+
+    // Discover and load all justfiles
+    workspace.discover_and_load_all();
+
+    let all_symbols = workspace.all_symbols();
+
+    // Filter by query if provided
+    let query = params.query.to_lowercase();
+    let filtered: Vec<lsp::SymbolInformation> = if query.is_empty() {
+      all_symbols
+    } else {
+      all_symbols
+        .into_iter()
+        .filter(|sym| sym.name.to_lowercase().contains(&query))
+        .collect()
+    };
+
+    Ok(Some(filtered))
   }
 }
 

@@ -1,14 +1,37 @@
 use super::*;
 
+const IGNORED_DIRS: &[&str] = &[
+  ".git",
+  ".hg",
+  ".svn",
+  "node_modules",
+  "target",
+  "vendor",
+  ".cache",
+  "__pycache__",
+  ".venv",
+  "venv",
+  "build",
+  "dist",
+];
+
 pub(crate) struct Workspace {
+  discovered: bool,
   documents: HashMap<lsp::Url, Document>,
+  root_folders: Vec<PathBuf>,
 }
 
 impl Workspace {
   pub(crate) fn new() -> Self {
     Self {
+      discovered: false,
       documents: HashMap::new(),
+      root_folders: Vec::new(),
     }
+  }
+
+  pub(crate) fn set_root_folders(&mut self, folders: Vec<PathBuf>) {
+    self.root_folders = folders;
   }
 
   /// Get document by URL
@@ -138,5 +161,125 @@ impl Workspace {
         }
       }
     }
+  }
+
+  /// Discover all justfiles in workspace and load their imports
+  pub(crate) fn discover_and_load_all(&mut self) {
+    if self.discovered {
+      return;
+    }
+
+    let root_folders = self.root_folders.clone();
+    for root in &root_folders {
+      self.discover_justfiles_in_dir(root);
+    }
+
+    self.discovered = true;
+  }
+
+  fn discover_justfiles_in_dir(&mut self, dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+      return;
+    };
+
+    for entry in entries.filter_map(|e| e.ok()) {
+      let path = entry.path();
+
+      if path.is_dir() {
+        // Skip ignored directories
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+          if IGNORED_DIRS.contains(&name) {
+            continue;
+          }
+        }
+        self.discover_justfiles_in_dir(&path);
+      } else if Self::is_justfile(&path) {
+        if let Ok(url) = lsp::Url::from_file_path(&path) {
+          self.ensure_document_loaded(&url);
+          self.load_imports(&url);
+        }
+      }
+    }
+  }
+
+  fn is_justfile(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+      return false;
+    };
+    let lower = name.to_lowercase();
+    lower == "justfile" || lower == ".justfile"
+  }
+
+  /// Get all symbols from all loaded documents
+  pub(crate) fn all_symbols(&self) -> Vec<lsp::SymbolInformation> {
+    self
+      .documents
+      .iter()
+      .flat_map(|(url, doc)| {
+        let mut symbols = Vec::new();
+
+        for recipe in doc.recipes() {
+          #[allow(deprecated)]
+          symbols.push(lsp::SymbolInformation {
+            name: recipe.name.value.clone(),
+            kind: lsp::SymbolKind::FUNCTION,
+            tags: None,
+            deprecated: None,
+            location: lsp::Location {
+              uri: url.clone(),
+              range: recipe.range,
+            },
+            container_name: None,
+          });
+        }
+
+        for variable in doc.variables() {
+          #[allow(deprecated)]
+          symbols.push(lsp::SymbolInformation {
+            name: variable.name.value.clone(),
+            kind: lsp::SymbolKind::VARIABLE,
+            tags: None,
+            deprecated: None,
+            location: lsp::Location {
+              uri: url.clone(),
+              range: variable.range,
+            },
+            container_name: None,
+          });
+        }
+
+        for alias in doc.aliases() {
+          #[allow(deprecated)]
+          symbols.push(lsp::SymbolInformation {
+            name: alias.name.value.clone(),
+            kind: lsp::SymbolKind::CONSTANT,
+            tags: None,
+            deprecated: None,
+            location: lsp::Location {
+              uri: url.clone(),
+              range: alias.range,
+            },
+            container_name: None,
+          });
+        }
+
+        for setting in doc.settings() {
+          #[allow(deprecated)]
+          symbols.push(lsp::SymbolInformation {
+            name: setting.name.clone(),
+            kind: lsp::SymbolKind::PROPERTY,
+            tags: None,
+            deprecated: None,
+            location: lsp::Location {
+              uri: url.clone(),
+              range: setting.range,
+            },
+            container_name: None,
+          });
+        }
+
+        symbols
+      })
+      .collect()
   }
 }
