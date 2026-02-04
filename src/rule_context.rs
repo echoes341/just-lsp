@@ -124,6 +124,7 @@ pub(crate) struct RuleContext<'a> {
   document_variable_names: OnceLock<HashSet<String>>,
   function_calls: OnceLock<Vec<FunctionCall>>,
   identifier_analysis: OnceLock<IdentifierAnalysis>,
+  imported_variable_names: HashSet<String>,
   recipe_names: OnceLock<HashSet<String>>,
   recipe_parameters: OnceLock<HashMap<String, Vec<Parameter>>>,
   recipes: OnceLock<Vec<Recipe>>,
@@ -246,7 +247,10 @@ impl<'a> RuleContext<'a> {
       .get_or_init(|| IdentifierAnalysis::new(self))
   }
 
-  pub(crate) fn new(document: &'a Document) -> Self {
+  pub(crate) fn new(
+    document: &'a Document,
+    imported_variable_names: HashSet<String>,
+  ) -> Self {
     Self {
       aliases: OnceLock::new(),
       attributes: OnceLock::new(),
@@ -257,6 +261,7 @@ impl<'a> RuleContext<'a> {
       document_variable_names: OnceLock::new(),
       function_calls: OnceLock::new(),
       identifier_analysis: OnceLock::new(),
+      imported_variable_names,
       recipe_names: OnceLock::new(),
       recipe_parameters: OnceLock::new(),
       recipes: OnceLock::new(),
@@ -330,6 +335,9 @@ impl<'a> RuleContext<'a> {
   pub(crate) fn variable_and_builtin_names(&self) -> &HashSet<String> {
     self.variable_and_builtin_names.get_or_init(|| {
       let mut names = self.document_variable_names().clone();
+
+      // Add imported variable names
+      names.extend(self.imported_variable_names.iter().cloned());
 
       names.extend(BUILTINS.into_iter().filter_map(|builtin| match builtin {
         Builtin::Constant { name, .. } => Some(name.to_owned()),

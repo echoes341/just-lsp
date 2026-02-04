@@ -75,6 +75,34 @@ impl Document {
     })
   }
 
+  #[must_use]
+  pub(crate) fn imports(&self) -> Vec<Import> {
+    self.tree.as_ref().map_or(Vec::new(), |tree| {
+      tree
+        .root_node()
+        .find_all("import")
+        .iter()
+        .filter_map(|import_node| {
+          let string_node = import_node.find("string")?;
+          let path = self.get_node_text(&string_node);
+          // Remove surrounding quotes (single or double)
+          let path = path
+            .trim_start_matches('"')
+            .trim_end_matches('"')
+            .trim_start_matches('\'')
+            .trim_end_matches('\'')
+            .to_string();
+          // Check if the import is optional (has '?' token)
+          let optional = import_node
+            .find_all("^?")
+            .iter()
+            .any(|n| self.get_node_text(n) == "?");
+          Some(Import { path, optional })
+        })
+        .collect()
+    })
+  }
+
   /// Applies incremental edits from the client and reparses the syntax tree.
   ///
   /// # Errors
@@ -1477,5 +1505,60 @@ mod tests {
         },
       ],
     );
+  }
+
+  #[test]
+  fn list_imports() {
+    let document = Document::from(indoc! {r#"
+      import "foo/bar.just"
+      import 'another.just'
+    "#});
+
+    let imports = document.imports();
+
+    assert_eq!(
+      imports,
+      vec![
+        Import {
+          path: "foo/bar.just".into(),
+          optional: false,
+        },
+        Import {
+          path: "another.just".into(),
+          optional: false,
+        },
+      ],
+    );
+  }
+
+  #[test]
+  fn list_optional_imports() {
+    let document = Document::from(indoc! {r#"
+      import? "optional.just"
+    "#});
+
+    let imports = document.imports();
+
+    assert_eq!(
+      imports,
+      vec![Import {
+        path: "optional.just".into(),
+        optional: true,
+      }],
+    );
+  }
+
+  #[test]
+  fn list_no_imports() {
+    let document = Document::from(indoc! {
+      "
+      foo:
+        echo foo
+      "
+    });
+
+    let imports = document.imports();
+
+    assert!(imports.is_empty());
   }
 }

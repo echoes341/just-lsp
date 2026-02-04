@@ -17,6 +17,7 @@ use {
   env_logger::Env,
   function_call::FunctionCall,
   group::Group,
+  import::Import,
   node_ext::NodeExt,
   parameter::{Parameter, ParameterJson, ParameterKind},
   point_ext::PointExt,
@@ -31,12 +32,12 @@ use {
   setting::{Setting, SettingKind},
   std::{
     backtrace::BacktraceStatus,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{HashMap, HashSet},
     env,
     fmt::{self, Debug, Display, Formatter, Write},
     fs,
     ops::ControlFlow,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process,
     sync::{Arc, LazyLock, OnceLock, atomic::AtomicBool},
     time::Instant,
@@ -53,6 +54,7 @@ use {
     Highlight, HighlightConfiguration, HighlightEvent, Highlighter,
   },
   variable::Variable,
+  workspace::Workspace,
 };
 
 mod alias;
@@ -69,6 +71,7 @@ mod diagnostic;
 mod document;
 mod function_call;
 mod group;
+mod import;
 mod node_ext;
 mod parameter;
 mod point_ext;
@@ -85,6 +88,7 @@ mod subcommand;
 mod text_node;
 mod tokenizer;
 mod variable;
+mod workspace;
 
 type Result<T = (), E = Error> = std::result::Result<T, E>;
 

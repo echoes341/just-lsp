@@ -206,8 +206,8 @@ impl LanguageServer for Server {
 
 pub(crate) struct Inner {
   client: Client,
-  documents: RwLock<BTreeMap<lsp::Url, Document>>,
   initialized: AtomicBool,
+  workspace: RwLock<Workspace>,
 }
 
 impl Inner {
@@ -217,7 +217,7 @@ impl Inner {
   ) -> Result<Option<lsp::CodeActionResponse>, jsonrpc::Error> {
     let uri = &params.text_document.uri;
 
-    let documents = self.documents.read().await;
+    let documents = self.workspace.read().await;
 
     if let Some(document) = documents.get(uri) {
       let mut actions = Vec::new();
@@ -262,7 +262,7 @@ impl Inner {
   ) -> Result<Option<lsp::CompletionResponse>, jsonrpc::Error> {
     let uri = params.text_document_position.text_document.uri;
 
-    let documents = self.documents.read().await;
+    let documents = self.workspace.read().await;
 
     if let Some(document) = documents.get(&uri) {
       let mut completion_items = Vec::new();
@@ -322,7 +322,7 @@ impl Inner {
     let mut should_publish = false;
 
     {
-      let mut documents = self.documents.write().await;
+      let mut documents = self.workspace.write().await;
 
       if let Some(document) = documents.get_mut(&uri) {
         document.apply_change(params)?;
@@ -341,7 +341,7 @@ impl Inner {
     let uri = params.text_document.uri.clone();
 
     let removed = {
-      let mut documents = self.documents.write().await;
+      let mut documents = self.workspace.write().await;
       documents.remove(&uri).is_some()
     };
 
@@ -356,8 +356,9 @@ impl Inner {
     let document = Document::try_from(params)?;
 
     {
-      let mut documents = self.documents.write().await;
-      documents.insert(uri.clone(), document);
+      let mut workspace = self.workspace.write().await;
+      workspace.insert(uri.clone(), document);
+      workspace.load_imports(&uri);
     }
 
     self.publish_diagnostics(&uri).await;
@@ -373,7 +374,7 @@ impl Inner {
 
     let position = params.text_document_position_params.position;
 
-    let documents = self.documents.read().await;
+    let documents = self.workspace.read().await;
 
     Ok(documents.get(&uri).and_then(|document| {
       let resolver = Resolver::new(document);
@@ -401,7 +402,7 @@ impl Inner {
   ) -> Result<Option<lsp::DocumentSymbolResponse>, jsonrpc::Error> {
     let uri = &params.text_document.uri;
 
-    let documents = self.documents.read().await;
+    let documents = self.workspace.read().await;
 
     let Some(document) = documents.get(uri) else {
       return Ok(None);
@@ -553,7 +554,7 @@ impl Inner {
   ) -> Result<Option<Vec<lsp::FoldingRange>>, jsonrpc::Error> {
     let uri = &params.text_document.uri;
 
-    let documents = self.documents.read().await;
+    let documents = self.workspace.read().await;
 
     if let Some(document) = documents.get(uri) {
       let recipes = document.recipes();
@@ -621,7 +622,7 @@ impl Inner {
     let uri = &params.text_document.uri;
 
     let snapshot = {
-      let documents = self.documents.read().await;
+      let documents = self.workspace.read().await;
 
       documents.get(uri).map(|document| {
         let content = document.content.to_string();
@@ -672,7 +673,7 @@ impl Inner {
 
     let position = params.text_document_position_params.position;
 
-    let documents = self.documents.read().await;
+    let documents = self.workspace.read().await;
 
     Ok(documents.get(&uri).and_then(|document| {
       document
@@ -696,7 +697,7 @@ impl Inner {
 
     let position = params.text_document_position_params.position;
 
-    let documents = self.documents.read().await;
+    let documents = self.workspace.read().await;
 
     Ok(documents.get(&uri).and_then(|document| {
       let resolver = Resolver::new(document);
@@ -741,8 +742,8 @@ impl Inner {
   fn new(client: Client) -> Self {
     Self {
       client,
-      documents: RwLock::new(BTreeMap::new()),
       initialized: AtomicBool::new(false),
+      workspace: RwLock::new(Workspace::new()),
     }
   }
 
@@ -752,11 +753,12 @@ impl Inner {
     }
 
     let (diagnostics, version) = {
-      let documents = self.documents.read().await;
+      let workspace = self.workspace.read().await;
 
-      match documents.get(uri) {
+      match workspace.get(uri) {
         Some(document) => {
-          let analyzer = Analyzer::new(document);
+          let imported_vars = workspace.imported_variable_names(uri);
+          let analyzer = Analyzer::new(document, imported_vars);
 
           (
             analyzer
@@ -785,7 +787,7 @@ impl Inner {
 
     let position = params.text_document_position.position;
 
-    let documents = self.documents.read().await;
+    let documents = self.workspace.read().await;
 
     Ok(documents.get(&uri).and_then(|document| {
       let resolver = Resolver::new(document);
@@ -807,7 +809,7 @@ impl Inner {
 
     let new_name = params.new_name;
 
-    let documents = self.documents.read().await;
+    let documents = self.workspace.read().await;
 
     Ok(documents.get(&uri).and_then(|document| {
       document
@@ -1042,7 +1044,7 @@ impl Inner {
   ) -> Result<Option<lsp::SemanticTokensResult>, jsonrpc::Error> {
     let uri = params.text_document.uri;
 
-    let documents = self.documents.read().await;
+    let documents = self.workspace.read().await;
 
     if let Some(document) = documents.get(&uri) {
       let tokenizer = tokenizer::Tokenizer::new(document);

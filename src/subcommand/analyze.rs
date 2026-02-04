@@ -33,12 +33,20 @@ impl Analyze {
       text_document: lsp::TextDocumentItem {
         language_id: "just".to_string(),
         text: content.clone(),
-        uri,
+        uri: uri.clone(),
         version: 1,
       },
     })?;
 
-    let analyzer = Analyzer::new(&document);
+    // Create a workspace and load imports for full analysis
+    let mut workspace = Workspace::new();
+    workspace.insert(uri.clone(), document);
+    workspace.load_imports(&uri);
+
+    let imported_vars = workspace.imported_variable_names(&uri);
+    let document = workspace.get(&uri).unwrap();
+
+    let analyzer = Analyzer::new(document, imported_vars);
 
     let diagnostics = analyzer.analyze();
 

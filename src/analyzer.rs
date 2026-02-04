@@ -3,12 +3,14 @@ use super::*;
 #[derive(Debug)]
 pub(crate) struct Analyzer<'a> {
   document: &'a Document,
+  imported_variable_names: HashSet<String>,
 }
 
 impl<'a> Analyzer<'a> {
   /// Analyzes the document and returns a list of diagnostics.
   pub(crate) fn analyze(&self) -> Vec<Diagnostic> {
-    let context = RuleContext::new(self.document);
+    let context =
+      RuleContext::new(self.document, self.imported_variable_names.clone());
 
     let mut diagnostics = inventory::iter::<&dyn Rule>
       .into_iter()
@@ -38,8 +40,14 @@ impl<'a> Analyzer<'a> {
 
   /// Creates a new analyzer for the given document.
   #[must_use]
-  pub(crate) fn new(document: &'a Document) -> Self {
-    Self { document }
+  pub(crate) fn new(
+    document: &'a Document,
+    imported_variable_names: HashSet<String>,
+  ) -> Self {
+    Self {
+      document,
+      imported_variable_names,
+    }
   }
 }
 
@@ -106,7 +114,7 @@ mod tests {
     fn run(self) {
       let Test { document, messages } = self;
 
-      let analyzer = Analyzer::new(&document);
+      let analyzer = Analyzer::new(&document, HashSet::new());
 
       let diagnostics = analyzer
         .analyze()
