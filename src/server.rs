@@ -18,6 +18,7 @@ impl Server {
         true,
       )),
       definition_provider: Some(lsp::OneOf::Left(true)),
+      document_symbol_provider: Some(lsp::OneOf::Left(true)),
       document_formatting_provider: Some(lsp::OneOf::Left(true)),
       document_highlight_provider: Some(lsp::OneOf::Left(true)),
       execute_command_provider: Some(lsp::ExecuteCommandOptions {
@@ -120,6 +121,13 @@ impl LanguageServer for Server {
     params: lsp::DocumentHighlightParams,
   ) -> Result<Option<Vec<lsp::DocumentHighlight>>, jsonrpc::Error> {
     self.0.document_highlight(params).await
+  }
+
+  async fn document_symbol(
+    &self,
+    params: lsp::DocumentSymbolParams,
+  ) -> Result<Option<lsp::DocumentSymbolResponse>, jsonrpc::Error> {
+    self.0.document_symbol(params).await
   }
 
   async fn execute_command(
@@ -384,6 +392,103 @@ impl Inner {
             .collect()
         })
     }))
+  }
+
+  #[allow(clippy::unused_async)]
+  async fn document_symbol(
+    &self,
+    params: lsp::DocumentSymbolParams,
+  ) -> Result<Option<lsp::DocumentSymbolResponse>, jsonrpc::Error> {
+    let uri = &params.text_document.uri;
+
+    let documents = self.documents.read().await;
+
+    let Some(document) = documents.get(uri) else {
+      return Ok(None);
+    };
+
+    let mut symbols = Vec::new();
+
+    for recipe in document.recipes() {
+      let detail = if recipe.parameters.is_empty() {
+        None
+      } else {
+        Some(
+          recipe
+            .parameters
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
+        )
+      };
+
+      #[allow(deprecated)]
+      symbols.push(lsp::DocumentSymbol {
+        name: recipe.name.value.clone(),
+        kind: lsp::SymbolKind::FUNCTION,
+        range: recipe.range,
+        selection_range: recipe.name.range,
+        detail,
+        tags: None,
+        children: None,
+        deprecated: None,
+      });
+    }
+
+    for variable in document.variables() {
+      let detail = if variable.export {
+        Some("export".to_string())
+      } else if variable.unexport {
+        Some("unexport".to_string())
+      } else {
+        None
+      };
+
+      #[allow(deprecated)]
+      symbols.push(lsp::DocumentSymbol {
+        name: variable.name.value.clone(),
+        kind: lsp::SymbolKind::VARIABLE,
+        range: variable.range,
+        selection_range: variable.name.range,
+        detail,
+        tags: None,
+        children: None,
+        deprecated: None,
+      });
+    }
+
+    for alias in document.aliases() {
+      #[allow(deprecated)]
+      symbols.push(lsp::DocumentSymbol {
+        name: alias.name.value.clone(),
+        kind: lsp::SymbolKind::CONSTANT,
+        range: alias.range,
+        selection_range: alias.name.range,
+        detail: Some(format!("-> {}", alias.value.value)),
+        tags: None,
+        children: None,
+        deprecated: None,
+      });
+    }
+
+    for setting in document.settings() {
+      #[allow(deprecated)]
+      symbols.push(lsp::DocumentSymbol {
+        name: setting.name.clone(),
+        kind: lsp::SymbolKind::PROPERTY,
+        range: setting.range,
+        selection_range: setting.range,
+        detail: Some(setting.kind.to_string()),
+        tags: None,
+        children: None,
+        deprecated: None,
+      });
+    }
+
+    symbols.sort_by_key(|s| (s.range.start.line, s.range.start.character));
+
+    Ok(Some(lsp::DocumentSymbolResponse::Nested(symbols)))
   }
 
   async fn execute_command(
@@ -1694,6 +1799,79 @@ mod tests {
     }
   }
 
+  #[derive(Debug)]
+  struct DocumentSymbolRequest<'a> {
+    id: i64,
+    uri: &'a str,
+  }
+
+  impl IntoValue for DocumentSymbolRequest<'_> {
+    fn into_value(self) -> Value {
+      json!({
+        "jsonrpc": "2.0",
+        "id": self.id,
+        "method": "textDocument/documentSymbol",
+        "params": {
+          "textDocument": {
+            "uri": self.uri
+          }
+        }
+      })
+    }
+  }
+
+  #[derive(Debug)]
+  struct DocumentSymbol<'a> {
+    name: &'a str,
+    kind: u32,
+    range: (u32, u32, u32, u32),
+    selection_range: (u32, u32, u32, u32),
+    detail: Option<&'a str>,
+  }
+
+  impl IntoValue for DocumentSymbol<'_> {
+    fn into_value(self) -> Value {
+      let mut obj = json!({
+        "name": self.name,
+        "kind": self.kind,
+        "range": {
+          "start": { "line": self.range.0, "character": self.range.1 },
+          "end": { "line": self.range.2, "character": self.range.3 }
+        },
+        "selectionRange": {
+          "start": { "line": self.selection_range.0, "character": self.selection_range.1 },
+          "end": { "line": self.selection_range.2, "character": self.selection_range.3 }
+        }
+      });
+      if let Some(detail) = self.detail {
+        obj["detail"] = json!(detail);
+      }
+      obj
+    }
+  }
+
+  impl IntoValue for Vec<DocumentSymbol<'_>> {
+    fn into_value(self) -> Value {
+      self.into_iter().map(DocumentSymbol::into_value).collect()
+    }
+  }
+
+  #[derive(Debug)]
+  struct DocumentSymbolResponse<'a> {
+    id: i64,
+    symbols: Vec<DocumentSymbol<'a>>,
+  }
+
+  impl IntoValue for DocumentSymbolResponse<'_> {
+    fn into_value(self) -> Value {
+      json!({
+        "jsonrpc": "2.0",
+        "id": self.id,
+        "result": self.symbols.into_value()
+      })
+    }
+  }
+
   #[tokio::test]
   async fn initialize() -> Result {
     Test::new()?
@@ -2569,6 +2747,285 @@ mod tests {
                 default_value: Some("'default'".to_string()),
               },
             ],
+          },
+        ],
+      })
+      .run()
+      .await
+  }
+
+  #[tokio::test]
+  async fn document_symbol_empty() -> Result {
+    Test::new()?
+      .request(InitializeRequest { id: 1 })
+      .response(InitializeResponse { id: 1 })
+      .notification(DidOpenNotification {
+        uri: "file:///empty.just",
+        text: "",
+      })
+      .request(DocumentSymbolRequest {
+        id: 2,
+        uri: "file:///empty.just",
+      })
+      .response(DocumentSymbolResponse {
+        id: 2,
+        symbols: vec![],
+      })
+      .run()
+      .await
+  }
+
+  #[tokio::test]
+  async fn document_symbol_single_recipe() -> Result {
+    Test::new()?
+      .request(InitializeRequest { id: 1 })
+      .response(InitializeResponse { id: 1 })
+      .notification(DidOpenNotification {
+        uri: "file:///test.just",
+        text: indoc! {
+          "
+          foo:
+            echo foo
+          "
+        },
+      })
+      .request(DocumentSymbolRequest {
+        id: 2,
+        uri: "file:///test.just",
+      })
+      .response(DocumentSymbolResponse {
+        id: 2,
+        symbols: vec![DocumentSymbol {
+          name: "foo",
+          kind: 12, // FUNCTION
+          range: (0, 0, 2, 0),
+          selection_range: (0, 0, 0, 3),
+          detail: None,
+        }],
+      })
+      .run()
+      .await
+  }
+
+  #[tokio::test]
+  async fn document_symbol_recipes_with_parameters() -> Result {
+    Test::new()?
+      .request(InitializeRequest { id: 1 })
+      .response(InitializeResponse { id: 1 })
+      .notification(DidOpenNotification {
+        uri: "file:///test.just",
+        text: indoc! {
+          "
+          foo arg1 arg2:
+            echo {{arg1}} {{arg2}}
+          "
+        },
+      })
+      .request(DocumentSymbolRequest {
+        id: 2,
+        uri: "file:///test.just",
+      })
+      .response(DocumentSymbolResponse {
+        id: 2,
+        symbols: vec![DocumentSymbol {
+          name: "foo",
+          kind: 12, // FUNCTION
+          range: (0, 0, 2, 0),
+          selection_range: (0, 0, 0, 3),
+          detail: Some("arg1, arg2"),
+        }],
+      })
+      .run()
+      .await
+  }
+
+  #[tokio::test]
+  async fn document_symbol_variables() -> Result {
+    Test::new()?
+      .request(InitializeRequest { id: 1 })
+      .response(InitializeResponse { id: 1 })
+      .notification(DidOpenNotification {
+        uri: "file:///test.just",
+        text: indoc! {
+          "
+          foo := 'bar'
+          export BAZ := 'qux'
+          "
+        },
+      })
+      .request(DocumentSymbolRequest {
+        id: 2,
+        uri: "file:///test.just",
+      })
+      .response(DocumentSymbolResponse {
+        id: 2,
+        symbols: vec![
+          DocumentSymbol {
+            name: "foo",
+            kind: 13, // VARIABLE
+            range: (0, 0, 1, 0),
+            selection_range: (0, 0, 0, 3),
+            detail: None,
+          },
+          DocumentSymbol {
+            name: "BAZ",
+            kind: 13, // VARIABLE
+            range: (1, 7, 2, 0),
+            selection_range: (1, 7, 1, 10),
+            detail: Some("export"),
+          },
+        ],
+      })
+      .run()
+      .await
+  }
+
+  #[tokio::test]
+  async fn document_symbol_aliases() -> Result {
+    Test::new()?
+      .request(InitializeRequest { id: 1 })
+      .response(InitializeResponse { id: 1 })
+      .notification(DidOpenNotification {
+        uri: "file:///test.just",
+        text: indoc! {
+          "
+          foo:
+            echo foo
+
+          alias f := foo
+          "
+        },
+      })
+      .request(DocumentSymbolRequest {
+        id: 2,
+        uri: "file:///test.just",
+      })
+      .response(DocumentSymbolResponse {
+        id: 2,
+        symbols: vec![
+          DocumentSymbol {
+            name: "foo",
+            kind: 12, // FUNCTION
+            range: (0, 0, 3, 0),
+            selection_range: (0, 0, 0, 3),
+            detail: None,
+          },
+          DocumentSymbol {
+            name: "f",
+            kind: 14, // CONSTANT
+            range: (3, 0, 3, 14),
+            selection_range: (3, 6, 3, 7),
+            detail: Some("-> foo"),
+          },
+        ],
+      })
+      .run()
+      .await
+  }
+
+  #[tokio::test]
+  async fn document_symbol_settings() -> Result {
+    Test::new()?
+      .request(InitializeRequest { id: 1 })
+      .response(InitializeResponse { id: 1 })
+      .notification(DidOpenNotification {
+        uri: "file:///test.just",
+        text: indoc! {
+          "
+          set export := true
+          set shell := ['bash', '-c']
+          set dotenv-filename := '.env.local'
+          "
+        },
+      })
+      .request(DocumentSymbolRequest {
+        id: 2,
+        uri: "file:///test.just",
+      })
+      .response(DocumentSymbolResponse {
+        id: 2,
+        symbols: vec![
+          DocumentSymbol {
+            name: "export",
+            kind: 7, // PROPERTY
+            range: (0, 0, 1, 0),
+            selection_range: (0, 0, 1, 0),
+            detail: Some("boolean"),
+          },
+          DocumentSymbol {
+            name: "shell",
+            kind: 7, // PROPERTY
+            range: (1, 0, 2, 0),
+            selection_range: (1, 0, 2, 0),
+            detail: Some("array"),
+          },
+          DocumentSymbol {
+            name: "dotenv-filename",
+            kind: 7, // PROPERTY
+            range: (2, 0, 3, 0),
+            selection_range: (2, 0, 3, 0),
+            detail: Some("string"),
+          },
+        ],
+      })
+      .run()
+      .await
+  }
+
+  #[tokio::test]
+  async fn document_symbol_mixed() -> Result {
+    Test::new()?
+      .request(InitializeRequest { id: 1 })
+      .response(InitializeResponse { id: 1 })
+      .notification(DidOpenNotification {
+        uri: "file:///test.just",
+        text: indoc! {
+          "
+          set export := true
+
+          version := '1.0.0'
+
+          build target:
+            echo building {{target}}
+
+          alias b := build
+          "
+        },
+      })
+      .request(DocumentSymbolRequest {
+        id: 2,
+        uri: "file:///test.just",
+      })
+      .response(DocumentSymbolResponse {
+        id: 2,
+        symbols: vec![
+          DocumentSymbol {
+            name: "export",
+            kind: 7, // PROPERTY
+            range: (0, 0, 1, 0),
+            selection_range: (0, 0, 1, 0),
+            detail: Some("boolean"),
+          },
+          DocumentSymbol {
+            name: "version",
+            kind: 13, // VARIABLE
+            range: (2, 0, 3, 0),
+            selection_range: (2, 0, 2, 7),
+            detail: None,
+          },
+          DocumentSymbol {
+            name: "build",
+            kind: 12, // FUNCTION
+            range: (4, 0, 7, 0),
+            selection_range: (4, 0, 4, 5),
+            detail: Some("target"),
+          },
+          DocumentSymbol {
+            name: "b",
+            kind: 14, // CONSTANT
+            range: (7, 0, 7, 16),
+            selection_range: (7, 6, 7, 7),
+            detail: Some("-> build"),
           },
         ],
       })
